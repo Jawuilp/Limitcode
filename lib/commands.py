@@ -298,6 +298,8 @@ _CACHED_MODELS = {}             # provider_id → [model_id, ...]
 _CACHED_MODELS_TIMESTAMPS = {}  # provider_id → unix timestamp of last fetch
 _CACHE_LOCK = threading.Lock()
 _FETCH_IN_FLIGHT = set()        # provider_ids currently being fetched
+_FETCH_FAILED = set()           # provider_ids whose last fetch failed or returned empty
+_FETCH_WAITERS = {}             # provider_id → [callback, ...]
 _MODELS_CACHE_TTL = 1800        # 30 minutes
 
 
@@ -317,11 +319,22 @@ def _set_cached_models(provider_id, models):
     with _CACHE_LOCK:
         _CACHED_MODELS[provider_id] = models
         _CACHED_MODELS_TIMESTAMPS[provider_id] = time.time()
+        _FETCH_FAILED.discard(provider_id)
 
 
-def _fetch_and_cache_provider(provider_id):
+def _invalidate_cached_models(provider_id):
+    """Clear cached models and prior failure state for a provider."""
+    with _CACHE_LOCK:
+        _CACHED_MODELS.pop(provider_id, None)
+        _CACHED_MODELS_TIMESTAMPS.pop(provider_id, None)
+        _FETCH_FAILED.discard(provider_id)
+
+
+def _fetch_and_cache_provider(provider_id, on_complete=None):
     """Fetch models for one provider with stampede protection, then cache."""
     with _CACHE_LOCK:
+        if on_complete is not None:
+            _FETCH_WAITERS.setdefault(provider_id, []).append(on_complete)
         if provider_id in _FETCH_IN_FLIGHT:
             return  # another thread is already fetching this provider
         _FETCH_IN_FLIGHT.add(provider_id)
@@ -331,11 +344,21 @@ def _fetch_and_cache_provider(provider_id):
         models = p.list_models()
         if models:
             _set_cached_models(provider_id, models)
+        else:
+            with _CACHE_LOCK:
+                _FETCH_FAILED.add(provider_id)
     except Exception:
-        pass
+        with _CACHE_LOCK:
+            _FETCH_FAILED.add(provider_id)
     finally:
         with _CACHE_LOCK:
             _FETCH_IN_FLIGHT.discard(provider_id)
+            waiters = _FETCH_WAITERS.pop(provider_id, [])
+        for waiter in waiters:
+            try:
+                waiter()
+            except Exception:
+                pass
 
 def prefetch_models_in_background():
     """Prefetch per-provider model lists in the background."""
@@ -460,7 +483,9 @@ class LimitcodeChangeModelCommand(sublime_plugin.WindowCommand):
 
         from .limitcode import is_provider_configured
 
-        all_entries = []  # (model_id, provider_id, display_label)
+        all_entries = []       # (model_id, provider_id, display_label)
+        pending_providers = [] # (provider_id, display_label) currently fetching or not yet fetched
+        background_refresh = []
         seen_keys = set()
 
         for provider_id, label in self.PROVIDER_LABELS.items():
@@ -471,15 +496,28 @@ class LimitcodeChangeModelCommand(sublime_plugin.WindowCommand):
             # TTL-aware memory cache
             models = _get_cached_models(provider_id)
 
-            # 3. Emergency hardcoded fallback
-            if not models:
-                models = self.FALLBACK_MODELS.get(provider_id, [])
-                if models:
-                    from .logger import log_info
-                    log_info("[MODELS] Using hardcoded fallback", {
-                        "provider": provider_id,
-                        "count": len(models),
-                    })
+            if models:
+                background_refresh.append(provider_id)
+            else:
+                with _CACHE_LOCK:
+                    fetch_failed = (
+                        provider_id in _FETCH_FAILED
+                        and provider_id not in _FETCH_IN_FLIGHT
+                    )
+
+                if fetch_failed:
+                    # Only fall back to hardcoded models if the live fetch actually failed
+                    models = self.FALLBACK_MODELS.get(provider_id, [])
+                    background_refresh.append(provider_id)
+                    if models:
+                        from .logger import log_info
+                        log_info("[MODELS] Using hardcoded fallback after failed fetch", {
+                            "provider": provider_id,
+                            "count": len(models),
+                        })
+                else:
+                    pending_providers.append((provider_id, label))
+                    continue
 
             for m in models:
                 key = (m, provider_id)
@@ -489,6 +527,12 @@ class LimitcodeChangeModelCommand(sublime_plugin.WindowCommand):
 
         # Build QuickPanel items
         panel_items = []
+        for _, provider_label in pending_providers:
+            panel_items.append(sublime.QuickPanelItem(
+                f"⏳ Fetching models for {provider_label}...",
+                "Loading available models..."
+            ))
+
         for model_id, provider_id, provider_label in all_entries:
             active_marker = "● " if (model_id == current_model and provider_id == current_provider) else "  "
 
@@ -500,10 +544,20 @@ class LimitcodeChangeModelCommand(sublime_plugin.WindowCommand):
         # Add manual input option
         panel_items.append(sublime.QuickPanelItem("✏️  Enter model name...", "Manual"))
 
+        panel_state = {"closed": False, "reopened": False}
+        pending_count = len(pending_providers)
+
         def on_done(index):
             if index == -1:
+                panel_state["closed"] = True
                 return
-            if index == len(all_entries):
+            if index < pending_count:
+                # User clicked a "Fetching models..." placeholder; keep auto-reopen active
+                sublime.status_message("Limitcode: Fetching models, please wait...")
+                return
+            entry_idx = index - pending_count
+            panel_state["closed"] = True
+            if entry_idx == len(all_entries):
                 self.window.show_input_panel(
                     "Model Name:",
                     current_model,
@@ -511,25 +565,39 @@ class LimitcodeChangeModelCommand(sublime_plugin.WindowCommand):
                     None, None
                 )
                 return
-            chosen_model, chosen_provider, _ = all_entries[index]
+            chosen_model, chosen_provider, _ = all_entries[entry_idx]
             self._save_model_and_provider(chosen_model, chosen_provider)
 
-        # Show the panel instantly with whatever is cached
+        # Show the panel instantly
         self.window.show_quick_panel(panel_items, on_done)
 
-        # Refresh cache in background — parallel fetches, stampede-protected
-        def _refresh_cache_quietly():
-            from .limitcode import is_provider_configured
-            from concurrent.futures import ThreadPoolExecutor
-            configured = [
-                pid for pid in self.PROVIDER_LABELS.keys()
-                if is_provider_configured(pid)
-            ]
-            with ThreadPoolExecutor(max_workers=4) as executor:
-                for pid in configured:
-                    executor.submit(_fetch_and_cache_provider, pid)
+        # For pending providers, fetch now and auto-reopen the panel once ready
+        if pending_providers:
+            remaining = {"count": pending_count}
+            remaining_lock = threading.Lock()
 
-        threading.Thread(target=_refresh_cache_quietly, daemon=True).start()
+            def _on_pending_done():
+                should_reopen = False
+                with remaining_lock:
+                    remaining["count"] -= 1
+                    if remaining["count"] <= 0 and not panel_state["closed"] and not panel_state["reopened"]:
+                        panel_state["reopened"] = True
+                        should_reopen = True
+                if should_reopen:
+                    sublime.set_timeout(self.run, 0)
+
+            for pid, _ in pending_providers:
+                _run_in_background(lambda p=pid: _fetch_and_cache_provider(p, on_complete=_on_pending_done))
+
+        # Refresh already-cached / previously-failed providers quietly in background
+        if background_refresh:
+            def _refresh_cache_quietly():
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=4) as executor:
+                    for pid in background_refresh:
+                        executor.submit(_fetch_and_cache_provider, pid)
+
+            threading.Thread(target=_refresh_cache_quietly, daemon=True).start()
 
     def _save_model_and_provider(self, model: str, provider: str):
         if not model.strip():
@@ -576,7 +644,9 @@ class LimitcodeSetupApiKeyCommand(sublime_plugin.WindowCommand):
                         settings.set("api_keys", api_keys)
                         
                         sublime.save_settings("Limitcode.sublime-settings")
-                        sublime.status_message(f"Limitcode: API Key saved for {provider}")
+                        _invalidate_cached_models(provider)
+                        _run_in_background(lambda p=provider: _fetch_and_cache_provider(p))
+                        sublime.status_message(f"Limitcode: API Key saved for {provider} — fetching models...")
                         _update_chat_status()
 
                 def _update_chat_status():
