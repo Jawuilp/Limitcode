@@ -455,6 +455,7 @@ class LimitcodeChangeModelCommand(sublime_plugin.WindowCommand):
         "llamafile":         "Llamafile (Local)",
         "openrouter":        "OpenRouter", 
         "moonshot":          "Moonshot AI (Kimi)",
+        "xai":               "xAI (Grok)",
     }
 
     # Emergency fallback if a provider's list_models() fails completely
@@ -471,6 +472,7 @@ class LimitcodeChangeModelCommand(sublime_plugin.WindowCommand):
                              "qwen/qwen3-coder-plus"],
         "moonshot":          ["kimi-k2.6", "kimi-k2.5", "kimi-k2-thinking", "kimi-k2-thinking-turbo",
                              "moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"],
+        "xai":               ["grok-4.7", "grok-3", "grok-3-mini"],
     }
 
     def run(self):

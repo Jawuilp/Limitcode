@@ -22,14 +22,16 @@ class ProviderRegistry:
     def initialize(cls):
         """Register all built-in providers."""
         from .openai_compatible import OpenAICompatibleProvider
+        from .openai_responses import OpenAIResponsesProvider
         
-        cls.register("openai", OpenAICompatibleProvider)
+        cls.register("openai", OpenAIResponsesProvider)
         cls.register("deepseek", OpenAICompatibleProvider)
         cls.register("ollama", OpenAICompatibleProvider)
         cls.register("lm-studio", OpenAICompatibleProvider)
         cls.register("llamafile", OpenAICompatibleProvider)
         cls.register("openrouter", OpenAICompatibleProvider)
         cls.register("moonshot", OpenAICompatibleProvider)
+        cls.register("xai", OpenAIResponsesProvider)
         
         from .anthropic import AnthropicProvider
         cls.register("anthropic", AnthropicProvider)

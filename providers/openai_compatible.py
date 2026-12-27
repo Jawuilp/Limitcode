@@ -68,6 +68,14 @@ PROVIDER_CONFIGS = {
             "Authorization": f"Bearer {key}"
         }
     },
+    "xai": {
+        "base_url": "api.x.ai",
+        "path": "/v1/chat/completions",
+        "headers": lambda key: {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}"
+        }
+    },
 }
 
 # Model info for common models
@@ -92,6 +100,11 @@ MODEL_INFO = {
     "moonshot-v1-8k": {"max_tokens": 4096, "context_window": 8192, "supports_images": False},
     "moonshot-v1-32k": {"max_tokens": 8192, "context_window": 32768, "supports_images": False},
     "moonshot-v1-128k": {"max_tokens": 8192, "context_window": 131072, "supports_images": False},
+    # xAI (Grok)
+    "grok-4.7": {"max_tokens": 16384, "context_window": 256000, "supports_images": True},
+    "grok-3": {"max_tokens": 8192, "context_window": 131072, "supports_images": False},
+    "grok-3-mini": {"max_tokens": 8192, "context_window": 131072, "supports_images": False},
+    "grok-2": {"max_tokens": 8192, "context_window": 131072, "supports_images": False},
     # Default fallback
     "default": {"max_tokens": 4096, "context_window": 8192, "supports_images": False},
 }

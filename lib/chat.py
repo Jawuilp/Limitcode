@@ -549,7 +549,7 @@ class ChatView:
         friendly_names = {
             "openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Gemini",
             "deepseek": "DeepSeek", "ollama": "Ollama", "lm-studio": "LM Studio",
-            "llamafile": "Llamafile"
+            "llamafile": "Llamafile", "xai": "xAI"
         }
         provider_display = friendly_names.get(provider_id, provider_id)
 
